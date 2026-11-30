@@ -36,6 +36,7 @@ async def _close_stale_sessions_job() -> None:
 
 async def _close_unshared_sessions_job() -> None:
     from app.services.attendance import (
+        close_idle_sessions,
         close_sessions_without_screenshots,
         close_unshared_sessions,
     )
@@ -48,6 +49,10 @@ async def _close_unshared_sessions_job() -> None:
         await close_sessions_without_screenshots()
     except Exception:  # noqa: BLE001 - a failed job must not kill the scheduler
         logger.exception("The work-from-home screenshot job failed.")
+    try:
+        await close_idle_sessions()
+    except Exception:  # noqa: BLE001 - a failed job must not kill the scheduler
+        logger.exception("The idle punch-out job failed.")
 
 
 async def _leave_accrual_job() -> None:
@@ -90,7 +95,8 @@ def start_scheduler() -> None:
         _close_unshared_sessions_job,
         # Every minute: somebody working from home whose screen stopped being
         # shared without the browser saying so, or whose screenshots stopped
-        # arriving, is punched out within minutes.
+        # arriving, is punched out within minutes — and anybody whose app
+        # shows no keyboard or mouse use for the idle limit.
         CronTrigger(minute="*"),
         id="close_unshared_sessions",
         replace_existing=True,

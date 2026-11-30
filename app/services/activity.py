@@ -55,6 +55,8 @@ async def save(user: dict[str, Any], payload: ActivityUpload, client: ClientInfo
             continue
         seen.add(minute)
         figures = {name: getattr(item, name) for name in _FIGURES}
+        if item.unseen_seconds is not None:
+            figures["unseen_seconds"] = item.unseen_seconds
         operations.append(
             UpdateOne(
                 {"user_id": user["id"], "minute": minute},

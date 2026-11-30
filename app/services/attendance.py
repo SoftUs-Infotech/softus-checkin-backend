@@ -14,6 +14,7 @@ from typing import Any
 from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 
+from app.core.config import settings
 from app.core.datetime import (
     attendance_date,
     date_key,
@@ -85,6 +86,15 @@ SCREEN_SHARE_STOPPED = "SCREEN_SHARE_STOPPED"
 #: app ever leaves it. Time with the screen locked does not count.
 NO_SCREENSHOT_INTERVALS = 2
 NO_SCREENSHOT_GRACE = timedelta(minutes=5)
+
+#: Mouse movement in one minute below this (in points) is a twitch — a bumped
+#: desk or a "mouse jiggler" — not use. A key, a click or a scroll always is.
+MOVE_MIN_DISTANCE = 50
+
+
+def idle_limit() -> timedelta:
+    """No use of the keyboard or mouse for this long punches somebody out."""
+    return timedelta(minutes=settings.IDLE_PUNCH_OUT_MINUTES)
 
 
 def _via(client: ClientInfo) -> str:
@@ -704,6 +714,9 @@ async def get_today(user: dict[str, Any], *, device_class: str = "UNKNOWN") -> d
         ),
         "desktop_app_required": works_from_home(user)
         and bool(org_settings.get("wfh_desktop_app_required", False)),
+        # The desktop app punches out after this many idle minutes itself; the
+        # server does the same from the minutes the app sends.
+        "idle_punch_out_minutes": settings.IDLE_PUNCH_OUT_MINUTES,
     }
 
 
@@ -1208,6 +1221,7 @@ async def end_session_for_capture_loss(
     reason: str = app_log.SHARING_STOPPED,
     setting: str | None = None,
     minutes: int | None = None,
+    by_server: bool = False,
 ) -> dict[str, Any] | None:
     """Punch somebody working from home out because their screen stopped being shared.
 
@@ -1281,20 +1295,17 @@ async def end_session_for_capture_loss(
         details["setting"] = setting
     if minutes is not None:
         details["minutes"] = minutes
+    if by_server:
+        details["by"] = "server"
     await app_log.record(user["id"], AppEventKind.AUTO_PUNCHED_OUT, details=details)
     if notify:
         # The app or page may not have been in front of them. It says only
-        # *that* they were punched out (and, for a setting, to allow it): the
-        # reason is for the administrator, on their day and in the app log.
+        # *that* they were punched out (and, for a setting, to allow it) —
+        # never why, idle included: the reason is for the administrator, on
+        # their day and in the app log.
         then = f"{to_org_tz(ended):%H:%M}"
         if reason == app_log.SETTING_OFF:
             body = f"You were punched out at {then}. Please allow the setting and punch in again."
-        elif reason == app_log.IDLE:
-            idle = minutes or 1
-            body = (
-                f"You were punched out at {then} because your PC was idle for "
-                f"{idle} minute{'' if idle == 1 else 's'}. Please punch in again."
-            )
         else:
             body = f"You were punched out at {then}. Please punch in again."
         await notification_service.notify(
@@ -1415,6 +1426,144 @@ async def close_sessions_without_screenshots(*, now: datetime | None = None) -> 
     if closed:
         logger.info("Ended %d work-from-home session(s) that stopped sending screenshots.", closed)
     return closed
+
+
+_USE_FIELDS = (
+    "active_seconds",
+    "keys",
+    "clicks",
+    "scrolls",
+    "mouse_distance",
+    "locked_seconds",
+    "virtual_seconds",
+    "unseen_seconds",
+)
+
+
+def _minute_used(row: dict[str, Any]) -> bool:
+    """Whether anybody used the keyboard or mouse in this minute of activity.
+
+    A key, a click or a scroll is use; the mouse only when it really moved.
+    Input the app's watcher could not see but the computer counted (a password
+    field, an administrator window) is use too. A minute locked throughout is
+    not, and neither is one whose every active second was software-made input
+    (seen on Linux). Apps before 1.0.2 send no ``unseen_seconds``, so for them
+    any input at all counts, as their own check did.
+    """
+    if (row.get("locked_seconds") or 0) >= 60:
+        return False
+    active = row.get("active_seconds") or 0
+    virtual = row.get("virtual_seconds") or 0
+    if virtual and virtual >= active:
+        return False
+    pressed = (row.get("keys") or 0) + (row.get("clicks") or 0) + (row.get("scrolls") or 0)
+    distance = row.get("mouse_distance") or 0
+    if row.get("unseen_seconds") is None:
+        return bool(pressed or distance or active)
+    return bool(pressed or distance >= MOVE_MIN_DISTANCE or row["unseen_seconds"])
+
+
+async def close_idle_sessions(*, now: datetime | None = None) -> int:
+    """Punch out everybody whose computer went unused for ``idle_limit()``.
+
+    Judged from the activity minutes the desktop app sends: once the app has
+    sent that many minutes in a row with no use after the last one with any,
+    the session ends at the end of that last minute (or at the punch-in, if it
+    was never used), so the idle minutes are not paid. Somebody whose app sends
+    nothing is not judged here — that silence is the screenshot and check-in
+    rules' business. The app normally gets there first, to the second; this is
+    for apps that do not (older versions) or could not.
+    """
+    now = now or utc_now()
+    limit = idle_limit()
+    activity = get_collection(Collections.ACTIVITY)
+    recent = await activity.distinct(
+        "user_id", {"minute": {"$gte": now - limit - timedelta(minutes=15)}}
+    )
+    if not recent:
+        return 0
+    people = {
+        str(user["_id"]): serialize(user)
+        async for user in _users().find(
+            {
+                "_id": {"$in": [ObjectId(uid) for uid in recent if ObjectId.is_valid(uid)]},
+                "is_deleted": False,
+                "status": UserStatus.ACTIVE.value,
+            }
+        )
+    }
+    if not people:
+        return 0
+    today = attendance_date(now)
+    documents = await _attendance().find(
+        {
+            "user_id": {"$in": list(people)},
+            "date": {"$in": [date_key(today), date_key(today - timedelta(days=1))]},
+            "sessions": {"$elemMatch": {"punch_out": None, "auto_closed": {"$ne": True}}},
+        }
+    ).to_list(length=None)
+
+    closed = 0
+    for document in documents:
+        session = next(
+            item
+            for item in _session_dicts(document)
+            if item.get("punch_out") is None and not item.get("auto_closed")
+        )
+        started = to_utc(session["punch_in"]["at"])
+        first_minute = started.replace(second=0, microsecond=0)
+        rows = (
+            await activity.find(
+                {"user_id": document["user_id"], "minute": {"$gte": first_minute}},
+                {"_id": 0, "minute": 1, **dict.fromkeys(_USE_FIELDS, 1)},
+            )
+            .sort("minute", 1)
+            .to_list(length=None)
+        )
+        if not rows:
+            continue
+        last_use = started
+        for row in rows:
+            if _minute_used(row):
+                last_use = max(last_use, to_utc(row["minute"]) + timedelta(minutes=1))
+        reported_until = to_utc(rows[-1]["minute"]) + timedelta(minutes=1)
+        if reported_until - last_use < limit:
+            continue
+        ended = await end_session_for_capture_loss(
+            people[document["user_id"]],
+            at=last_use,
+            notify=True,
+            reason=app_log.IDLE,
+            minutes=max(1, int((now - last_use).total_seconds() // 60)),
+            by_server=True,
+        )
+        if ended is not None:
+            closed += 1
+
+    if closed:
+        logger.info("Ended %d session(s) after no keyboard or mouse use.", closed)
+    return closed
+
+
+async def punch_state(user: dict[str, Any]) -> tuple[bool, bool]:
+    """Whether somebody is punched in now, and whether their last session was
+    ended by the system (an automatic punch-out) rather than by them."""
+    today = attendance_date(utc_now())
+    days = [date_key(today), date_key(today - timedelta(days=1))]
+    documents = await _attendance().find(
+        {"user_id": user["id"], "date": {"$in": days}}
+    ).to_list(length=2)
+    sessions = [
+        session
+        for document in sorted(documents, key=lambda item: item["date"])
+        for session in _session_dicts(document)
+    ]
+    if not sessions:
+        return False, False
+    last = sessions[-1]
+    if last.get("punch_out") is None and not last.get("auto_closed"):
+        return True, False
+    return False, last.get("closed_reason") == SCREEN_SHARE_STOPPED
 
 
 async def close_stale_sessions(*, now: datetime | None = None) -> int:

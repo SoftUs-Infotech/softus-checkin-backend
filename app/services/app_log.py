@@ -235,7 +235,9 @@ def message_for(event: dict[str, Any]) -> str:
         return f"Punched out ({details.get('via') or 'app'})"
     if kind == AppEventKind.AUTO_PUNCHED_OUT:
         reason = _REASON_TEXT.get(details.get("reason") or "", "the screen stopped being shared")
-        text = f"Punched out automatically — {reason.format(minutes=details.get('minutes') or '?')}"
+        by = " by the server" if details.get("by") == "server" else ""
+        reason = reason.format(minutes=details.get("minutes") or "?")
+        text = f"Punched out automatically{by} — {reason}"
         ended = _instant(details.get("ended_at"))
         if ended is not None and to_utc(event["at"]) - ended >= timedelta(minutes=1):
             text += f" (session ended {to_org_tz(ended):%H:%M})"

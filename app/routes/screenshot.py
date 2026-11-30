@@ -49,8 +49,13 @@ async def upload_screenshot(
 
 @router.post("/heartbeat", summary="The screen is still shared")
 async def capture_heartbeat(current_user: CurrentUser) -> dict:
+    """Also says whether they are still punched in, and whether the server
+    punched them out — so the desktop app can show it within half a minute."""
     seen_at = await screenshot_service.heartbeat(current_user)
-    return success({"seen_at": seen_at})
+    punched_in, automatic = await attendance_service.punch_state(current_user)
+    return success(
+        {"seen_at": seen_at, "punched_in": punched_in, "punched_out_automatically": automatic}
+    )
 
 
 @router.post("/stopped", summary="Screen sharing stopped — punch out")
@@ -62,7 +67,7 @@ async def capture_stopped(
     The browser sends it when the employee presses "Stop sharing" and as the
     page closes or reloads; the desktop app when its window closes, when a
     setting it needs was turned off, when it could not see the screen, or when
-    nobody used the keyboard or mouse for ten minutes (``IDLE``). Ends
+    nobody used the keyboard or mouse for the idle limit (``IDLE``). Ends
     the open session at the last moment the screen was visible (never earlier
     than two hours ago); nothing open is fine.
     """

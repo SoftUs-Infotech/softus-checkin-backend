@@ -167,6 +167,8 @@ class TodayOut(BaseModel):
     screen_capture_interval_minutes: int = 10
     #: Works from home and the organisation requires the desktop app to punch.
     desktop_app_required: bool = False
+    #: The desktop app punches out after this many minutes without any use.
+    idle_punch_out_minutes: int = 7
 
 
 class AdminSessionInput(BaseModel):

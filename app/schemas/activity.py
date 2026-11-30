@@ -16,6 +16,10 @@ class ActivityMinuteIn(BaseModel):
     screen_changes: int = Field(default=0, ge=0, le=60)
     locked_seconds: int = Field(default=0, ge=0, le=60)
     virtual_seconds: int = Field(default=0, ge=0, le=60)
+    #: Seconds the computer itself counted input that the app's own watcher did
+    #: not see (a password field, Terminal's secure typing, an administrator
+    #: window on Windows). Sent from app 1.0.2; None from older apps.
+    unseen_seconds: int | None = Field(default=None, ge=0, le=60)
 
     @model_validator(mode="after")
     def _changes_within_samples(self) -> "ActivityMinuteIn":

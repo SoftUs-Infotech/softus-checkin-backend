@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     RELEASE_MAX_BYTES: int = 600_000_000
     RELEASE_URL_EXPIRE_MINUTES: int = 60
 
+    # Minutes without any use of the keyboard or mouse after which somebody
+    # whose desktop app sends activity is punched out. The app is told the same
+    # number, so changing it here changes both.
+    IDLE_PUNCH_OUT_MINUTES: int = Field(default=7, ge=1, le=120)
+
     LOG_DIR: str = Field(default="logs")
 
     @field_validator("SECRET_KEY")
