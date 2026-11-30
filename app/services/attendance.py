@@ -1464,7 +1464,7 @@ def _minute_used(row: dict[str, Any]) -> bool:
 
 
 async def close_idle_sessions(*, now: datetime | None = None) -> int:
-    """Punch out everybody whose computer went unused for ``idle_limit()``.
+    """Punch out people working from home whose computer went unused for ``idle_limit()``.
 
     Judged from the activity minutes the desktop app sends: once the app has
     sent that many minutes in a row with no use after the last one with any,
@@ -1489,6 +1489,8 @@ async def close_idle_sessions(*, now: datetime | None = None) -> int:
                 "_id": {"$in": [ObjectId(uid) for uid in recent if ObjectId.is_valid(uid)]},
                 "is_deleted": False,
                 "status": UserStatus.ACTIVE.value,
+                # Only people working from home: nobody else is judged idle.
+                "work_mode": WorkMode.WFH.value,
             }
         )
     }

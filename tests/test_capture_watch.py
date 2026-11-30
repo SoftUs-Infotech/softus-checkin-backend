@@ -459,3 +459,30 @@ async def test_the_server_leaves_alone_who_it_cannot_judge(admin_client, api_pre
     finally:
         for client in (busy, browser, old):
             await client.aclose()
+
+
+async def test_only_people_working_from_home_are_punched_out_for_idle(admin_client, api_prefix, db):
+    from app.services.attendance import close_idle_sessions
+
+    session = await invite_and_accept(admin_client, api_prefix, email="office-rows@example.com")
+    user_id = session["user"]["id"]
+    office = authed_client(session["tokens"]["access_token"])
+    try:
+        punched = await office.post(
+            f"{api_prefix}/attendance/punch-in", json={"location": OFFICE_LOCATION}
+        )
+        assert punched.status_code == 200, punched.text
+    finally:
+        await office.aclose()
+    start = _minute(utc_now() - timedelta(minutes=20))
+    await _move_session_start(db, user_id, start)
+    # Idle minutes on record (as if an app had sent them) — but they work in the office.
+    await db[Collections.ACTIVITY].insert_many(
+        [
+            {"user_id": user_id, "minute": start + timedelta(minutes=n), "active_seconds": 0, "unseen_seconds": 0}
+            for n in range(0, 19)
+        ]
+    )
+    assert await close_idle_sessions() == 0
+    record = await db[Collections.ATTENDANCE].find_one({"user_id": user_id})
+    assert record["sessions"][0]["punch_out"] is None
