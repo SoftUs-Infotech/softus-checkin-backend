@@ -77,6 +77,11 @@ class OrgSettings(MongoModel):
     # activity). Off until the app has been handed out, so switching the
     # server over never locks anybody out.
     wfh_desktop_app_required: bool = False
+    # Office staff punching in on the website: Google Chrome or Microsoft Edge
+    # tells the page when the computer has not been used for the idle limit,
+    # and they are punched out at the last use. They must use one of those
+    # browsers and allow it. Closing the tab never punches anybody out.
+    website_idle_check: bool = True
 
     # Comp-off earned when a worked day is later swapped off.
     comp_off_expiry_days: int = Field(default=90, ge=0, le=730)

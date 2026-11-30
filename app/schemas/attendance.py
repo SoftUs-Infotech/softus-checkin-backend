@@ -5,7 +5,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from app.models.attendance import STATUS_COLORS, STATUS_LABELS, AttendanceStatus
 
@@ -169,6 +169,15 @@ class TodayOut(BaseModel):
     desktop_app_required: bool = False
     #: The desktop app punches out after this many minutes without any use.
     idle_punch_out_minutes: int = 7
+    #: Office staff on the website: punching in needs Chrome or Edge to be
+    #: allowed to say when the computer is in use, and an idle one punches out.
+    website_idle_check: bool = False
+
+
+class IdleReport(BaseModel):
+    """The website saying the computer has not been used since ``at``."""
+
+    at: AwareDatetime
 
 
 class AdminSessionInput(BaseModel):

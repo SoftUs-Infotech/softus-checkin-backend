@@ -35,6 +35,7 @@ class OrgSettingsUpdate(BaseModel):
 
     wfh_screenshot_interval_minutes: int | None = Field(default=None, ge=5, le=60)
     wfh_desktop_app_required: bool | None = None
+    website_idle_check: bool | None = None
 
     support_email: str | None = Field(default=None, max_length=120)
 
@@ -69,6 +70,7 @@ class OrgSettingsOut(BaseModel):
 
     wfh_screenshot_interval_minutes: int = 10
     wfh_desktop_app_required: bool = False
+    website_idle_check: bool = True
 
     support_email: str | None = None
     tracking_starts_on: str | None = None

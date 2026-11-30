@@ -717,6 +717,10 @@ async def get_today(user: dict[str, Any], *, device_class: str = "UNKNOWN") -> d
         # The desktop app punches out after this many idle minutes itself; the
         # server does the same from the minutes the app sends.
         "idle_punch_out_minutes": settings.IDLE_PUNCH_OUT_MINUTES,
+        # Office staff on the website: the browser watches for an idle computer
+        # (the desktop app does it for people working from home).
+        "website_idle_check": not works_from_home(user)
+        and bool(org_settings.get("website_idle_check", True)),
     }
 
 
@@ -1223,7 +1227,8 @@ async def end_session_for_capture_loss(
     minutes: int | None = None,
     by_server: bool = False,
 ) -> dict[str, Any] | None:
-    """Punch somebody working from home out because their screen stopped being shared.
+    """Punch somebody out automatically: their screen stopped being shared
+    (working from home), or nobody used their computer (``IDLE``, anybody).
 
     ``at`` is when sharing stopped — now, when the browser says so; the last
     sign of life, when the server notices the silence — so the time after it is

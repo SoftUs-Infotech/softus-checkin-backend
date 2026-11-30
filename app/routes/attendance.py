@@ -7,21 +7,24 @@ they protect.
 """
 
 from datetime import date as date_type
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
 
-from app.core.datetime import org_today, parse_date_key
+from app.core.datetime import org_today, parse_date_key, to_utc, utc_now
 from app.models.attendance import AttendanceStatus
 from app.schemas.attendance import (
     AttendanceAdjust,
     AttendanceQuery,
+    IdleReport,
     PunchRequestBody,
     RegisterQuery,
     RegisterSort,
     SortDirection,
     TodayOut,
 )
+from app.services import app_log
 from app.services import attendance as attendance_service
 from app.services import user as user_service
 from app.utils.client import Client
@@ -73,6 +76,30 @@ async def punch_out(
         platform=device.platform,
         client=client,
     )
+    return success(attendance_service.to_day_out(record), message="Punched out.")
+
+
+#: An idle report is believed this far back at most.
+IDLE_AT_EARLIEST = timedelta(hours=2)
+
+
+@router.post("/idle", summary="The computer has not been used — punch out")
+async def idle(payload: IdleReport, current_user: CurrentUser) -> dict:
+    """The website (Chrome or Edge) saying nobody has used the computer since
+    ``at`` (the idle limit ago). Ends the open session there, so the idle
+    minutes are not counted; nothing open is fine. The employee is told only
+    that they were punched out."""
+    now = utc_now()
+    at = min(now, max(to_utc(payload.at), now - IDLE_AT_EARLIEST))
+    record = await attendance_service.end_session_for_capture_loss(
+        current_user,
+        at=at,
+        notify=True,
+        reason=app_log.IDLE,
+        minutes=max(1, int((now - at).total_seconds() // 60)),
+    )
+    if record is None:
+        return success(None, message="Nothing was open.")
     return success(attendance_service.to_day_out(record), message="Punched out.")
 
 

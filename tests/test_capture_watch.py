@@ -459,3 +459,62 @@ async def test_the_server_leaves_alone_who_it_cannot_judge(admin_client, api_pre
     finally:
         for client in (busy, browser, old):
             await client.aclose()
+
+
+async def test_office_staff_on_the_website_are_punched_out_when_chrome_says_idle(
+    admin_client, api_prefix, db
+):
+    session = await invite_and_accept(admin_client, api_prefix, email="office-idle@example.com")
+    user_id = session["user"]["id"]
+    office = authed_client(session["tokens"]["access_token"])
+    try:
+        today = (await office.get(f"{api_prefix}/attendance/today")).json()["data"]
+        assert today["website_idle_check"] is True
+        punched = await office.post(
+            f"{api_prefix}/attendance/punch-in", json={"location": OFFICE_LOCATION}
+        )
+        assert punched.status_code == 200, punched.text
+        await _move_session_start(db, user_id, utc_now() - timedelta(hours=1))
+
+        last_use = utc_now() - timedelta(minutes=7)
+        idle = await office.post(f"{api_prefix}/attendance/idle", json={"at": last_use.isoformat()})
+        assert idle.status_code == 200, idle.text
+        [ended] = idle.json()["data"]["sessions"]
+        assert ended["closed_detail"] == "IDLE"
+        assert ended["duration_minutes"] == 53
+        # Every open tab may say so: once is enough.
+        again = await office.post(f"{api_prefix}/attendance/idle", json={"at": last_use.isoformat()})
+        assert again.status_code == 200 and again.json()["data"] is None
+    finally:
+        await office.aclose()
+
+    record = await db[Collections.ATTENDANCE].find_one({"user_id": user_id})
+    assert abs((record["sessions"][0]["punch_out"]["at"] - last_use).total_seconds()) < 1
+    assert record["sessions"][0]["punch_out"]["note"] == "PC idle"
+    notices = await db[Collections.NOTIFICATIONS].find({"user_id": user_id}).to_list(None)
+    assert [n["body"] for n in notices] == [
+        f"You were punched out at {_clock(last_use)}. Please punch in again."
+    ]
+
+
+async def test_the_website_idle_check_is_for_office_staff_and_can_be_turned_off(
+    admin_client, api_prefix
+):
+    session = await invite_and_accept(admin_client, api_prefix, email="office-off@example.com")
+    office = authed_client(session["tokens"]["access_token"])
+    home, _ = await _employee(admin_client, api_prefix, "home-web@example.com", wfh=True)
+    try:
+        # Working from home: the desktop app watches, not the website.
+        today = (await home.get(f"{api_prefix}/attendance/today")).json()["data"]
+        assert today["website_idle_check"] is False
+
+        settings = (await admin_client.get(f"{api_prefix}/settings")).json()["data"]
+        assert settings["website_idle_check"] is True
+        off = await admin_client.patch(f"{api_prefix}/settings", json={"website_idle_check": False})
+        assert off.status_code == 200, off.text
+        today = (await office.get(f"{api_prefix}/attendance/today")).json()["data"]
+        assert today["website_idle_check"] is False
+    finally:
+        await office.aclose()
+        await home.aclose()
+        await admin_client.patch(f"{api_prefix}/settings", json={"website_idle_check": True})
